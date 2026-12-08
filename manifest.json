@@ -1,5 +1,5 @@
 {
-  "version": "1.13.1",
+  "version": "1.13.3",
   "minimumRequired": "1.0.0",
-  "changelog": "Quand une variation change, seuls cette variation et son produit parent sont envoyés à Fullmetrix, au lieu du parent et de toutes ses variations. Les boutiques aux gros produits variables (promotions programmées, Black Friday) ne saturent plus la file des tâches de fond de WooCommerce."
+  "changelog": "Les remboursements envoyés à Fullmetrix portent leurs articles remboursés (produit, quantité, montant et taxe) et le port remboursé avec sa taxe, lus en une requête groupée par lot. Si la base de données répond mal pendant l'export, le lot est rejoué au lieu de partir sans ses articles."
 }

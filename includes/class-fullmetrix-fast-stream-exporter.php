@@ -1306,21 +1306,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             }
         }
 
-        $sku_map = array();
-        if (!empty($product_ids)) {
-            $pids = array_keys($product_ids);
-            $sku_ph = implode(',', array_fill(0, count($pids), '%d'));
-            $sku_query = $this->wpdb->prepare(
-                "SELECT post_id, meta_value FROM %i
-                 WHERE post_id IN (" . $sku_ph . ") AND meta_key = '_sku'",
-                array_merge(array($this->wpdb->postmeta), $pids)
-            );
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
-            $sku_rows = $this->wpdb->get_results($sku_query);
-            foreach ($sku_rows as $row) {
-                $sku_map[(int) $row->post_id] = $row->meta_value;
-            }
-        }
+        $sku_map = $this->get_skus_batch(array_keys($product_ids));
 
         // Build grouped results by order_id and item type
         $grouped = array();
@@ -1421,6 +1407,127 @@ class Fullmetrix_Fast_Stream_Exporter {
         return $grouped;
     }
 
+    private function get_skus_batch($product_ids) {
+        $sku_map = array();
+        if (empty($product_ids)) {
+            return $sku_map;
+        }
+        $sku_ph = implode(',', array_fill(0, count($product_ids), '%d'));
+        $sku_query = $this->wpdb->prepare(
+            "SELECT post_id, meta_value FROM %i
+             WHERE post_id IN (" . $sku_ph . ") AND meta_key = '_sku'",
+            array_merge(array($this->wpdb->postmeta), $product_ids)
+        );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+        $sku_rows = $this->wpdb->get_results($sku_query);
+        foreach ((array) $sku_rows as $row) {
+            $sku_map[(int) $row->post_id] = $row->meta_value;
+        }
+        return $sku_map;
+    }
+
+    private function get_refund_items_batch($refund_ids) {
+        if (empty($refund_ids)) {
+            return array();
+        }
+
+        $placeholders = implode(',', array_fill(0, count($refund_ids), '%d'));
+        $items_query = $this->wpdb->prepare(
+            "SELECT order_item_id, order_id, order_item_name, order_item_type
+             FROM %i
+             WHERE order_id IN (" . $placeholders . ")
+             AND order_item_type IN ('line_item', 'shipping')",
+            array_merge(array($this->wpdb->prefix . 'woocommerce_order_items'), $refund_ids)
+        );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+        $items_rows = $this->wpdb->get_results($items_query);
+        if ($this->wpdb->last_error) {
+            return null;
+        }
+        if (empty($items_rows)) {
+            return array();
+        }
+
+        $item_ids = wp_list_pluck($items_rows, 'order_item_id');
+        $im_placeholders = implode(',', array_fill(0, count($item_ids), '%d'));
+        $meta_query = $this->wpdb->prepare(
+            "SELECT order_item_id, meta_key, meta_value
+             FROM %i
+             WHERE order_item_id IN (" . $im_placeholders . ")
+             AND meta_key IN ('_refunded_item_id', '_product_id', '_variation_id', '_qty', '_line_total', '_line_tax', 'cost', 'taxes')",
+            array_merge(array($this->wpdb->prefix . 'woocommerce_order_itemmeta'), $item_ids)
+        );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+        $meta_rows = $this->wpdb->get_results($meta_query);
+        if ($this->wpdb->last_error) {
+            return null;
+        }
+        $item_meta = array();
+        foreach ((array) $meta_rows as $row) {
+            $item_meta[(int) $row->order_item_id][$row->meta_key] = $row->meta_value;
+        }
+
+        $product_ids = array();
+        foreach ($items_rows as $row) {
+            if ($row->order_item_type !== 'line_item') {
+                continue;
+            }
+            $m = $item_meta[(int) $row->order_item_id] ?? array();
+            $pid = (int) ($m['_product_id'] ?? 0);
+            $vid = (int) ($m['_variation_id'] ?? 0);
+            if ($vid > 0) $product_ids[$vid] = true;
+            if ($pid > 0) $product_ids[$pid] = true;
+        }
+        $sku_map = $this->get_skus_batch(array_keys($product_ids));
+
+        $grouped = array();
+        foreach ($items_rows as $row) {
+            $refund_id = (int) $row->order_id;
+            $iid = (int) $row->order_item_id;
+            $m = $item_meta[$iid] ?? array();
+            $refunded_item_id = (int) ($m['_refunded_item_id'] ?? 0);
+            $line_id = $refunded_item_id > 0 ? $refunded_item_id : $iid;
+
+            if (!isset($grouped[$refund_id])) {
+                $grouped[$refund_id] = array(
+                    'line_items' => array(),
+                    'shipping_lines' => array(),
+                );
+            }
+
+            if ($row->order_item_type === 'line_item') {
+                $pid = (int) ($m['_product_id'] ?? 0);
+                $vid = (int) ($m['_variation_id'] ?? 0);
+                $sku = '';
+                if ($vid > 0 && isset($sku_map[$vid])) {
+                    $sku = $sku_map[$vid];
+                } elseif ($pid > 0 && isset($sku_map[$pid])) {
+                    $sku = $sku_map[$pid];
+                }
+                $grouped[$refund_id]['line_items'][] = array(
+                    'id' => $line_id,
+                    'name' => $row->order_item_name,
+                    'product_id' => $pid ?: null,
+                    'variation_id' => $vid ?: null,
+                    'sku' => $sku,
+                    'quantity' => abs((int) ($m['_qty'] ?? 0)),
+                    'total' => (string) round(abs((float) ($m['_line_total'] ?? 0)), 2),
+                    'total_tax' => (string) round(abs((float) ($m['_line_tax'] ?? 0)), 2),
+                );
+                continue;
+            }
+
+            $grouped[$refund_id]['shipping_lines'][] = array(
+                'id' => $line_id,
+                'method_title' => $row->order_item_name,
+                'total' => (string) round(abs((float) ($m['cost'] ?? 0)), 2),
+                'total_tax' => (string) round(abs((float) self::item_tax_total($m['taxes'] ?? array())), 2),
+            );
+        }
+
+        return $grouped;
+    }
+
     private static function combined_tax_total($tax, $shipping_tax) {
         $decimals = function_exists('wc_get_price_decimals') ? wc_get_price_decimals() : 2;
         return (string) round((float) $tax + (float) $shipping_tax, $decimals);
@@ -1470,6 +1577,7 @@ class Fullmetrix_Fast_Stream_Exporter {
         $count = 0;
         $last_id = (int) $from_id;
         $failures = 0;
+        $item_failures = 0;
         $orders_table = $this->wpdb->prefix . 'wc_orders';
 
         $since_where = '';
@@ -1522,6 +1630,12 @@ class Fullmetrix_Fast_Stream_Exporter {
             foreach ($meta_rows as $mr) {
                 $refund_meta[(int) $mr->order_id][$mr->meta_key] = $mr->meta_value;
             }
+            $refund_items = $this->get_refund_items_batch($refund_ids);
+            if ($refund_items === null) {
+                $this->retry_or_abort('refunds', ++$item_failures, $last_id, $count);
+                continue;
+            }
+            $item_failures = 0;
 
             foreach ($rows as $row) {
                 $rid = (int) $row->id;
@@ -1537,6 +1651,8 @@ class Fullmetrix_Fast_Stream_Exporter {
                         'reason' => $m['_refund_reason'] ?? '',
                         'date_created' => self::to_iso($row->date_created_gmt),
                         'refunded_by' => (int) ($m['_refunded_by'] ?? 0),
+                        'line_items' => $refund_items[$rid]['line_items'] ?? array(),
+                        'shipping_lines' => $refund_items[$rid]['shipping_lines'] ?? array(),
                     ),
                 ));
 
@@ -1544,7 +1660,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             }
 
             $last_id = (int) end($rows)->id;
-            unset($rows, $meta_rows, $refund_meta);
+            unset($rows, $meta_rows, $refund_meta, $refund_items);
             $this->maybe_gc();
         } while (true);
 
@@ -1561,6 +1677,7 @@ class Fullmetrix_Fast_Stream_Exporter {
         $count = 0;
         $last_id = (int) $from_id;
         $failures = 0;
+        $item_failures = 0;
 
         $since_where = '';
         if ($sync_type === 'incremental' && $since) {
@@ -1607,6 +1724,12 @@ class Fullmetrix_Fast_Stream_Exporter {
             foreach ($meta_rows as $mr) {
                 $refund_meta[(int) $mr->post_id][$mr->meta_key] = $mr->meta_value;
             }
+            $refund_items = $this->get_refund_items_batch($refund_ids);
+            if ($refund_items === null) {
+                $this->retry_or_abort('refunds', ++$item_failures, $last_id, $count);
+                continue;
+            }
+            $item_failures = 0;
 
             foreach ($rows as $row) {
                 $rid = (int) $row->ID;
@@ -1622,6 +1745,8 @@ class Fullmetrix_Fast_Stream_Exporter {
                         'reason' => $row->post_excerpt ?: '',
                         'date_created' => self::to_iso($row->post_date_gmt),
                         'refunded_by' => (int) ($m['_refunded_by'] ?? 0),
+                        'line_items' => $refund_items[$rid]['line_items'] ?? array(),
+                        'shipping_lines' => $refund_items[$rid]['shipping_lines'] ?? array(),
                     ),
                 ));
 
@@ -1629,7 +1754,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             }
 
             $last_id = (int) end($rows)->ID;
-            unset($rows, $meta_rows, $refund_meta);
+            unset($rows, $meta_rows, $refund_meta, $refund_items);
             $this->maybe_gc();
         } while (true);
 
@@ -3507,6 +3632,11 @@ class Fullmetrix_Fast_Stream_Exporter {
                 $m[$mr->meta_key] = $mr->meta_value;
             }
 
+            $refund_items = $this->get_refund_items_batch(array((int) $row->id));
+            if ($refund_items === null) {
+                return null;
+            }
+
             return array(
                 'id' => (int) $row->id,
                 'parent_id' => (int) $row->parent_order_id,
@@ -3514,6 +3644,8 @@ class Fullmetrix_Fast_Stream_Exporter {
                 'reason' => $m['_refund_reason'] ?? '',
                 'date_created' => self::to_iso($row->date_created_gmt),
                 'refunded_by' => (int) ($m['_refunded_by'] ?? 0),
+                'line_items' => $refund_items[(int) $row->id]['line_items'] ?? array(),
+                'shipping_lines' => $refund_items[(int) $row->id]['shipping_lines'] ?? array(),
             );
         }
 
@@ -3532,6 +3664,10 @@ class Fullmetrix_Fast_Stream_Exporter {
 
         $meta_map = $this->get_all_postmeta_batch(array($refund_id));
         $m = $meta_map[$refund_id] ?? array();
+        $refund_items = $this->get_refund_items_batch(array((int) $row->ID));
+        if ($refund_items === null) {
+            return null;
+        }
 
         return array(
             'id' => (int) $row->ID,
@@ -3540,6 +3676,8 @@ class Fullmetrix_Fast_Stream_Exporter {
             'reason' => $row->post_excerpt ?: '',
             'date_created' => self::to_iso($row->post_date_gmt),
             'refunded_by' => (int) ($m['_refunded_by'] ?? 0),
+            'line_items' => $refund_items[(int) $row->ID]['line_items'] ?? array(),
+            'shipping_lines' => $refund_items[(int) $row->ID]['shipping_lines'] ?? array(),
         );
     }
 

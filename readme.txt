@@ -4,7 +4,7 @@ Tags: woocommerce, woocommerce analytics, woocommerce reports, ecommerce analyti
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.13.1
+Stable tag: 1.13.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -139,6 +139,12 @@ The measurement script sets first-party cookies on your store domain: `_kvo_v` (
 10. Ask your store data questions in Claude or ChatGPT
 
 == Changelog ==
+
+= 1.13.3 =
+* Fixed: when the database fails while refunds are exported, the batch is retried instead of sending refunds without their refunded items
+
+= 1.13.2 =
+* Added: refunds sent to Fullmetrix now carry their refunded items (product, quantity, amount and tax) and the refunded shipping with its tax, read in one grouped query per batch
 
 = 1.13.1 =
 * Fixed: when a variation changes, only that variation and its parent product are sent to Fullmetrix, instead of the parent and all its variations. Stores with large variable products (scheduled sales, Black Friday) no longer fill the WooCommerce background queue
