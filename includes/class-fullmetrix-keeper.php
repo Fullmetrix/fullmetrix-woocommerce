@@ -212,12 +212,24 @@ final class Fullmetrix_Keeper {
             header($header, false);
         }
 
+        $finished = false;
         if (function_exists('fastcgi_finish_request')) {
-            fastcgi_finish_request();
+            $finished = (bool) fastcgi_finish_request();
         } elseif (function_exists('litespeed_finish_request')) {
-            litespeed_finish_request();
+            $finished = (bool) litespeed_finish_request();
+        }
+
+        if (self::continues_after_response($finished, $response['status'])) {
+            return;
         }
 
         exit;
+    }
+
+    public static function continues_after_response($finished, $status) {
+        return $finished
+            && in_array((int) $status, array(200, 204), true)
+            && class_exists('Fullmetrix_Collect')
+            && Fullmetrix_Collect::defer_browser_pass();
     }
 }

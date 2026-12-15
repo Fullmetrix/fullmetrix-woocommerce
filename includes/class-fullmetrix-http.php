@@ -6,6 +6,7 @@ final class Fullmetrix_Http {
     const CLIENT = 'client';
     const CART = 'cart';
     const JOBS = 'jobs';
+    const COLLECT = 'collect';
     const SLOW_RATIO = 0.8;
     const CLIENT_TIMEOUT = 1;
     const RELEASED_TIMEOUT = 3;
@@ -14,6 +15,7 @@ final class Fullmetrix_Http {
         self::CLIENT => array('option' => 'fullmetrix_http_state', 'failures' => 3, 'window' => 300, 'open' => 300),
         self::CART => array('option' => 'fullmetrix_http_state_cart', 'failures' => 3, 'window' => 60, 'open' => 60),
         self::JOBS => array('option' => 'fullmetrix_http_state_jobs', 'failures' => 3, 'window' => 300, 'open' => 300),
+        self::COLLECT => array('option' => 'fullmetrix_http_state_collect', 'failures' => 3, 'window' => 86400, 'open' => 300, 'manual' => true),
     );
 
     private static $tasks = array();
@@ -37,9 +39,15 @@ final class Fullmetrix_Http {
             || $elapsed >= $timeout * self::SLOW_RATIO
             || ($blocking && (int) wp_remote_retrieve_response_code($response) >= 500);
 
-        self::record($channel, !$failed);
+        if (empty(self::BREAKERS[$channel]['manual'])) {
+            self::record($channel, !$failed);
+        }
 
         return $response;
+    }
+
+    public static function report($channel, $ok) {
+        self::record($channel, (bool) $ok);
     }
 
     public static function post_after_response($url, $args) {

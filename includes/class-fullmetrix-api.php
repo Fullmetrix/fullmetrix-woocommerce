@@ -497,147 +497,161 @@ class Fullmetrix_API {
     }
 
     public static function handle_counts($request) {
-        global $wpdb;
-
         try {
-            $has_hpos = class_exists(\Automattic\WooCommerce\Utilities\OrderUtil::class)
-                && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
-
-            if ($has_hpos) {
-                $orders_table = \Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore::get_orders_table_name();
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $orders = (int) $wpdb->get_var($wpdb->prepare(
-                    "SELECT COUNT(*) FROM %i WHERE type = 'shop_order' AND status NOT IN ('trash', 'draft', 'auto-draft', 'wc-checkout-draft')",
-                    $orders_table
-                )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            } else {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $orders = (int) $wpdb->get_var($wpdb->prepare(
-                    "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_order' AND post_status NOT IN ('trash', 'draft', 'auto-draft', 'checkout-draft', 'wc-checkout-draft')",
-                    $wpdb->posts
-                )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            }
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $customers = (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(DISTINCT u.ID) FROM %i u INNER JOIN %i um ON u.ID = um.user_id WHERE um.meta_key = %s",
-                $wpdb->users, $wpdb->usermeta, 'wp_capabilities'
-            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $products = (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM %i WHERE post_type IN ('product', 'product_variation') AND post_status IN ('publish', 'draft', 'private')",
-                $wpdb->posts
-            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $categories = (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM %i tt INNER JOIN %i t ON tt.term_id = t.term_id WHERE tt.taxonomy = %s",
-                $wpdb->term_taxonomy, $wpdb->terms, 'product_cat'
-            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $coupons = (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_coupon' AND post_status != 'trash'",
-                $wpdb->posts
-            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-
-            if ($has_hpos) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $refunds = (int) $wpdb->get_var($wpdb->prepare(
-                    "SELECT COUNT(*) FROM %i WHERE type = 'shop_order_refund'",
-                    $orders_table
-                )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            } else {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $refunds = (int) $wpdb->get_var($wpdb->prepare(
-                    "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_order_refund' AND post_status != 'trash'",
-                    $wpdb->posts
-                )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            }
-
-            $counts = array(
-                'orders' => $orders,
-                'customers' => $customers,
-                'products' => $products,
-                'categories' => $categories,
-                'coupons' => $coupons,
-                'refunds' => $refunds,
-            );
-
-            // Check if WooCommerce Subscriptions is active
-            if (class_exists('WC_Subscriptions')) {
-                if ($has_hpos) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $subscriptions = (int) $wpdb->get_var($wpdb->prepare(
-                        "SELECT COUNT(*) FROM %i WHERE type = 'shop_subscription'",
-                        $orders_table
-                    )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                } else {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $subscriptions = (int) $wpdb->get_var($wpdb->prepare(
-                        "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_subscription' AND post_status != 'trash'",
-                        $wpdb->posts
-                    )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                }
-                $counts['subscriptions'] = $subscriptions;
-            }
-
-            return rest_ensure_response(array(
-                'success' => true,
-                'counts' => $counts,
-            ));
+            return rest_ensure_response(self::counts_payload());
         } catch (Exception $e) {
             return new WP_Error('counts_error', $e->getMessage(), array('status' => 500));
         }
     }
 
-    public static function handle_updated($request) {
+    public static function counts_payload() {
         global $wpdb;
 
+        $has_hpos = class_exists(\Automattic\WooCommerce\Utilities\OrderUtil::class)
+            && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+
+        if ($has_hpos) {
+            $orders_table = \Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore::get_orders_table_name();
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $orders = (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM %i WHERE type = 'shop_order' AND status NOT IN ('trash', 'draft', 'auto-draft', 'wc-checkout-draft')",
+                $orders_table
+            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        } else {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $orders = (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_order' AND post_status NOT IN ('trash', 'draft', 'auto-draft', 'checkout-draft', 'wc-checkout-draft')",
+                $wpdb->posts
+            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $customers = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(DISTINCT u.ID) FROM %i u INNER JOIN %i um ON u.ID = um.user_id WHERE um.meta_key = %s",
+            $wpdb->users, $wpdb->usermeta, 'wp_capabilities'
+        )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $products = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM %i WHERE post_type IN ('product', 'product_variation') AND post_status IN ('publish', 'draft', 'private')",
+            $wpdb->posts
+        )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $categories = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM %i tt INNER JOIN %i t ON tt.term_id = t.term_id WHERE tt.taxonomy = %s",
+            $wpdb->term_taxonomy, $wpdb->terms, 'product_cat'
+        )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $coupons = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_coupon' AND post_status != 'trash'",
+            $wpdb->posts
+        )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+
+        if ($has_hpos) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $refunds = (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM %i WHERE type = 'shop_order_refund'",
+                $orders_table
+            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        } else {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $refunds = (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_order_refund' AND post_status != 'trash'",
+                $wpdb->posts
+            )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+        }
+
+        $counts = array(
+            'orders' => $orders,
+            'customers' => $customers,
+            'products' => $products,
+            'categories' => $categories,
+            'coupons' => $coupons,
+            'refunds' => $refunds,
+        );
+
+        // Check if WooCommerce Subscriptions is active
+        if (class_exists('WC_Subscriptions')) {
+            if ($has_hpos) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $subscriptions = (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM %i WHERE type = 'shop_subscription'",
+                    $orders_table
+                )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            } else {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $subscriptions = (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM %i WHERE post_type = 'shop_subscription' AND post_status != 'trash'",
+                    $wpdb->posts
+                )); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            }
+            $counts['subscriptions'] = $subscriptions;
+        }
+
+        return array(
+        'success' => true,
+        'counts' => $counts,
+        );
+    }
+
+    public static function handle_updated($request) {
         try {
-            $type = $request->get_param('type') ?: 'orders';
-            $days = intval($request->get_param('days')) ?: 30;
-            $hours = intval($request->get_param('hours')) ?: 0;
-            $limit = min(intval($request->get_param('limit')) ?: 200000, 500000);
-            $offset = intval($request->get_param('offset')) ?: 0;
-
-            $time = strtotime('-' . $days . ' days');
-            if ($hours > 0) {
-                $time = $time - (60 * 60 * $hours);
-            }
-            $from = gmdate('Y-m-d H:i:s', $time);
-
-            $has_hpos = class_exists(\Automattic\WooCommerce\Utilities\OrderUtil::class)
-                && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
-
-            $results = array();
-
-            switch ($type) {
-                case 'orders':
-                    $results = self::get_updated_orders($wpdb, $from, $limit, $offset, $has_hpos);
-                    break;
-                case 'products':
-                    $results = self::get_updated_products($wpdb, $from, $limit, $offset);
-                    break;
-                case 'customers':
-                    $results = self::get_updated_customers($wpdb, $from, $limit, $offset);
-                    break;
-                default:
-                    $results = self::get_updated_orders($wpdb, $from, $limit, $offset, $has_hpos);
-            }
-
-            return rest_ensure_response(array(
-                'success' => true,
-                'type' => $type,
-                'hpos' => $has_hpos,
-                'from' => $from,
-                'count' => count($results),
-                'items' => $results,
+            return rest_ensure_response(self::updated_payload(
+                $request->get_param('type'),
+                $request->get_param('days'),
+                $request->get_param('hours'),
+                $request->get_param('limit'),
+                $request->get_param('offset')
             ));
         } catch (Exception $e) {
             return new WP_Error('updated_error', $e->getMessage(), array('status' => 500));
         }
+    }
+
+    public static function updated_payload($type, $days, $hours, $limit, $offset) {
+        global $wpdb;
+
+        $type = $type ?: 'orders';
+        $days = intval($days) ?: 30;
+        $hours = intval($hours) ?: 0;
+        $limit = min(intval($limit) ?: 200000, 500000);
+        $offset = intval($offset) ?: 0;
+
+        $time = strtotime('-' . $days . ' days');
+        if ($hours > 0) {
+            $time = $time - (60 * 60 * $hours);
+        }
+        $from = gmdate('Y-m-d H:i:s', $time);
+
+        $has_hpos = class_exists(\Automattic\WooCommerce\Utilities\OrderUtil::class)
+            && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+
+        $results = array();
+
+        switch ($type) {
+            case 'orders':
+                $results = self::get_updated_orders($wpdb, $from, $limit, $offset, $has_hpos);
+                break;
+            case 'products':
+                $results = self::get_updated_products($wpdb, $from, $limit, $offset);
+                break;
+            case 'customers':
+                $results = self::get_updated_customers($wpdb, $from, $limit, $offset);
+                break;
+            default:
+                $results = self::get_updated_orders($wpdb, $from, $limit, $offset, $has_hpos);
+        }
+
+        return array(
+            'success' => true,
+            'type' => $type,
+            'hpos' => $has_hpos,
+            'from' => $from,
+            'count' => count($results),
+            'items' => $results,
+        );
     }
 
     private static function get_updated_orders($wpdb, $from, $limit, $offset, $has_hpos) {
@@ -787,6 +801,7 @@ class Fullmetrix_API {
 
         update_option('fullmetrix_registered', true);
         update_option('fullmetrix_webhooks_enabled', true);
+        Fullmetrix_Collect::connected($data['siteUrl']);
 
         return true;
     }

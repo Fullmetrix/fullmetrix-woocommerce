@@ -19,6 +19,18 @@ class Fullmetrix_Fast_Stream_Exporter {
     private $hpos_tables_checked = false;
     private $hpos_addresses_exist = false;
     private $hpos_op_exist = false;
+    private $page = null;
+
+    const PAGE_ROW_TYPES = array(
+        'orders' => 'order',
+        'refunds' => 'refund',
+        'customers' => 'customer',
+        'products' => 'product',
+        'categories' => 'category',
+        'coupons' => 'coupon',
+        'subscriptions' => 'subscription',
+    );
+    const PAGE_MAX_BATCH = 200;
 
     /**
      * Convert MySQL datetime (Y-m-d H:i:s) to ISO 8601 without costly strtotime().
@@ -36,6 +48,12 @@ class Fullmetrix_Fast_Stream_Exporter {
             return $d . 'T00:00:00Z';
         }
         return str_replace(' ', 'T', $d) . 'Z';
+    }
+
+    private static function half_up($value, $decimals) {
+        $factor = pow(10, (int) $decimals);
+        $sign = $value < 0 ? -1 : 1;
+        return $sign * floor(abs($value) * $factor + 0.5 + 1e-7) / $factor;
     }
 
     public function __construct() {
@@ -293,6 +311,64 @@ class Fullmetrix_Fast_Stream_Exporter {
         exit;
     }
 
+    public function export_page($entity, $sync_type, $since, $from_id, $max_bytes, $batch, $budget_ms) {
+        if (!isset(self::PAGE_ROW_TYPES[$entity])) {
+            throw new InvalidArgumentException('unknown_entity');
+        }
+
+        $from_id = max(0, (int) $from_id);
+        $batch = max(1, min(self::PAGE_MAX_BATCH, (int) $batch));
+        $this->per_page = $batch;
+        $this->orders_per_page = $batch;
+        $this->page = array(
+            'type' => self::PAGE_ROW_TYPES[$entity],
+            'max_bytes' => max(1, (int) $max_bytes),
+            'deadline' => microtime(true) + max(0, (int) $budget_ms) / 1000,
+            'body' => '',
+            'count' => 0,
+            'cursor' => $from_id,
+        );
+
+        $more = false;
+        try {
+            switch ($entity) {
+                case 'orders':
+                    $this->stream_orders_fast($sync_type, $since, $from_id);
+                    break;
+                case 'refunds':
+                    $this->stream_refunds_fast($sync_type, $since, $from_id);
+                    break;
+                case 'customers':
+                    $this->stream_customers_fast($sync_type, $since, $from_id);
+                    break;
+                case 'products':
+                    $this->stream_products_fast($sync_type, $since, $from_id);
+                    break;
+                case 'categories':
+                    $this->stream_categories_fast($from_id);
+                    break;
+                case 'coupons':
+                    $this->stream_coupons_fast($sync_type, $since, $from_id);
+                    break;
+                case 'subscriptions':
+                    $this->stream_subscriptions_fast($sync_type, $since, $from_id);
+                    break;
+            }
+        } catch (Fullmetrix_Page_Full $e) {
+            $more = true;
+        } finally {
+            $page = $this->page;
+            $this->page = null;
+        }
+
+        return array(
+            'body' => $page['body'],
+            'count' => $page['count'],
+            'cursor' => (string) $page['cursor'],
+            'more' => $more,
+        );
+    }
+
     public function stream_orders_only($sync_type = 'full', $since = null, $from_id = 0) {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged, WordPress.PHP.NoSilencedErrors.Discouraged
         @set_time_limit(0);
@@ -341,6 +417,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             try {
                 $count = $this->stream_orders_hpos($sync_type, $since, $from_id);
                 if ($this->wpdb->last_error) {
+                    $this->fail_page('sql_error');
                     $this->send_line(array(
                         'type' => 'warning',
                         'message' => 'HPOS error, falling back to legacy mode',
@@ -353,6 +430,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             } catch (Fullmetrix_Stream_Aborted $e) {
                 throw $e;
             } catch (Exception $e) {
+                $this->rethrow_in_page($e);
                 $this->send_line(array(
                     'type' => 'warning',
                     'message' => 'HPOS exception, falling back to legacy mode',
@@ -361,6 +439,7 @@ class Fullmetrix_Fast_Stream_Exporter {
                 $this->has_hpos = false;
                 return $this->stream_orders_legacy($sync_type, $since, $from_id);
             } catch (Error $e) {
+                $this->rethrow_in_page($e);
                 $this->send_line(array(
                     'type' => 'warning',
                     'message' => 'HPOS fatal error, falling back to legacy mode',
@@ -398,6 +477,7 @@ class Fullmetrix_Fast_Stream_Exporter {
         }
 
         if (!$this->hpos_addresses_exist || !$this->hpos_op_exist) {
+            $this->fail_page('hpos_tables_incomplete');
             $this->send_line(array(
                 'type' => 'warning',
                 'message' => 'HPOS tables incomplete',
@@ -411,9 +491,10 @@ class Fullmetrix_Fast_Stream_Exporter {
         }
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
-        $total_orders = (int) $this->wpdb->get_var(
+        $total_orders = $this->page_resumes($last_id) ? -1 : (int) $this->wpdb->get_var(
             $this->wpdb->prepare("SELECT COUNT(*) FROM %i o ", $orders_table) . $base_where
         );
+        $this->fail_page_on_sql_error();
 
         $this->send_line(array(
             'type' => 'info',
@@ -552,7 +633,9 @@ class Fullmetrix_Fast_Stream_Exporter {
             unset($rows, $all_items, $all_meta);
 
             $mem_pct = memory_get_usage(true) / $this->memory_limit_bytes;
-            if ($mem_pct > 0.7 && $batch_size > 100) {
+            if ($this->page !== null) {
+                $batch_size = $this->orders_per_page;
+            } elseif ($mem_pct > 0.7 && $batch_size > 100) {
                 $batch_size = max(100, (int) ($batch_size * 0.5));
             } elseif ($mem_pct < 0.4 && $batch_size < 1000) {
                 $batch_size = min(1000, (int) ($batch_size * 1.5));
@@ -588,9 +671,10 @@ class Fullmetrix_Fast_Stream_Exporter {
         }
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
-        $total_orders = (int) $this->wpdb->get_var(
+        $total_orders = $this->page_resumes($last_id) ? -1 : (int) $this->wpdb->get_var(
             $this->wpdb->prepare("SELECT COUNT(*) FROM %i p ", $this->wpdb->posts) . $base_where
         );
+        $this->fail_page_on_sql_error();
 
         $this->send_line(array(
             'type' => 'info',
@@ -717,7 +801,9 @@ class Fullmetrix_Fast_Stream_Exporter {
             unset($rows, $all_postmeta, $all_items);
 
             $mem_pct = memory_get_usage(true) / $this->memory_limit_bytes;
-            if ($mem_pct > 0.7 && $batch_size > 100) {
+            if ($this->page !== null) {
+                $batch_size = $this->orders_per_page;
+            } elseif ($mem_pct > 0.7 && $batch_size > 100) {
                 $batch_size = max(100, (int) ($batch_size * 0.5));
             } elseif ($mem_pct < 0.4 && $batch_size < 1000) {
                 $batch_size = min(1000, (int) ($batch_size * 1.5));
@@ -749,7 +835,8 @@ class Fullmetrix_Fast_Stream_Exporter {
             "SELECT post_id, meta_key, meta_value
              FROM %i
              WHERE post_id IN (" . $placeholders . ")
-             AND meta_key NOT IN ('_edit_lock', '_edit_last')",
+             AND meta_key NOT IN ('_edit_lock', '_edit_last')
+             ORDER BY meta_id",
             array_merge(array($this->wpdb->postmeta), $post_ids)
         );
 
@@ -1213,7 +1300,8 @@ class Fullmetrix_Fast_Stream_Exporter {
         $query = $this->wpdb->prepare(
             "SELECT order_id, meta_key, meta_value
              FROM %i
-             WHERE order_id IN (" . $placeholders . ")",
+             WHERE order_id IN (" . $placeholders . ")
+             ORDER BY id",
             array_merge(array($meta_table), $order_ids)
         );
 
@@ -1352,10 +1440,10 @@ class Fullmetrix_Fast_Stream_Exporter {
                         'subtotal' => (string) round($subtotal, 2),
                         'subtotal_tax' => (string) round($subtotal_tax, 2),
                         'total' => (string) round((float) ($m['_line_total'] ?? 0), 2),
-                        'price' => (string) ($qty > 0 ? round($subtotal / $qty, 2) : 0),
-                        'display_price' => (string) ($qty > 0 ? round(($subtotal + $subtotal_tax) / $qty, wc_get_price_decimals()) : 0),
+                        'price' => (string) ($qty > 0 ? self::half_up($subtotal / $qty, 2) : 0),
+                        'display_price' => (string) ($qty > 0 ? self::half_up(($subtotal + $subtotal_tax) / $qty, wc_get_price_decimals()) : 0),
                         'total_tax' => (string) round($total_tax, 2),
-                        'tax_rate' => (string) ($subtotal > 0 ? round(($subtotal_tax / $subtotal) * 100, 4) : 0),
+                        'tax_rate' => (string) ($subtotal > 0 ? self::half_up(($subtotal_tax / $subtotal) * 100, 4) : 0),
                         'sku' => $sku,
                         'meta_data' => $li_meta,
                     );
@@ -1556,6 +1644,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             try {
                 $count = $this->stream_refunds_hpos($sync_type, $since, $from_id);
                 if ($this->wpdb->last_error) {
+                    $this->fail_page('sql_error');
                     $this->has_hpos = false;
                     return $this->stream_refunds_legacy($sync_type, $since, $from_id);
                 }
@@ -1563,9 +1652,11 @@ class Fullmetrix_Fast_Stream_Exporter {
             } catch (Fullmetrix_Stream_Aborted $e) {
                 throw $e;
             } catch (Exception $e) {
+                $this->rethrow_in_page($e);
                 $this->has_hpos = false;
                 return $this->stream_refunds_legacy($sync_type, $since, $from_id);
             } catch (Error $e) {
+                $this->rethrow_in_page($e);
                 $this->has_hpos = false;
                 return $this->stream_refunds_legacy($sync_type, $since, $from_id);
             }
@@ -2522,6 +2613,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             try {
                 $count = $this->stream_subscriptions_hpos($sync_type, $since, $from_id);
                 if ($this->wpdb->last_error) {
+                    $this->fail_page('sql_error');
                     $this->send_line(array(
                         'type' => 'warning',
                         'message' => 'HPOS subscriptions error, falling back to legacy',
@@ -2533,6 +2625,7 @@ class Fullmetrix_Fast_Stream_Exporter {
             } catch (Fullmetrix_Stream_Aborted $e) {
                 throw $e;
             } catch (Exception $e) {
+                $this->rethrow_in_page($e);
                 $this->send_line(array(
                     'type' => 'warning',
                     'message' => 'HPOS subscriptions exception, falling back to legacy',
@@ -2540,6 +2633,7 @@ class Fullmetrix_Fast_Stream_Exporter {
                 ));
                 return $this->stream_subscriptions_legacy($sync_type, $since, $from_id);
             } catch (Error $e) {
+                $this->rethrow_in_page($e);
                 $this->send_line(array(
                     'type' => 'warning',
                     'message' => 'HPOS subscriptions fatal error, falling back to legacy',
@@ -2570,6 +2664,7 @@ class Fullmetrix_Fast_Stream_Exporter {
         );
 
         if (!$addresses_exists || !$op_exists) {
+            $this->fail_page('hpos_tables_incomplete');
             $this->send_line(array(
                 'type' => 'entity_complete',
                 'entity' => 'subscriptions',
@@ -2701,7 +2796,9 @@ class Fullmetrix_Fast_Stream_Exporter {
             unset($rows, $all_items, $all_meta);
 
             $mem_pct = memory_get_usage(true) / $this->memory_limit_bytes;
-            if ($mem_pct > 0.7 && $batch_size > 100) {
+            if ($this->page !== null) {
+                $batch_size = $this->orders_per_page;
+            } elseif ($mem_pct > 0.7 && $batch_size > 100) {
                 $batch_size = max(100, (int) ($batch_size * 0.5));
             } elseif ($mem_pct < 0.4 && $batch_size < 1000) {
                 $batch_size = min(1000, (int) ($batch_size * 1.5));
@@ -2853,7 +2950,9 @@ class Fullmetrix_Fast_Stream_Exporter {
             unset($rows, $all_postmeta, $all_items);
 
             $mem_pct = memory_get_usage(true) / $this->memory_limit_bytes;
-            if ($mem_pct > 0.7 && $batch_size > 100) {
+            if ($this->page !== null) {
+                $batch_size = $this->orders_per_page;
+            } elseif ($mem_pct > 0.7 && $batch_size > 100) {
                 $batch_size = max(100, (int) ($batch_size * 0.5));
             } elseif ($mem_pct < 0.4 && $batch_size < 1000) {
                 $batch_size = min(1000, (int) ($batch_size * 1.5));
@@ -3015,6 +3114,7 @@ class Fullmetrix_Fast_Stream_Exporter {
     }
 
     private function retry_or_abort($entity, $failures, $last_id, $count) {
+        $this->fail_page('sql_error');
         $this->send_line(array('type' => 'error', 'entity' => $entity, 'message' => 'SQL error: ' . $this->wpdb->last_error));
         if ($failures >= self::MAX_QUERY_FAILURES) {
             $this->send_line(array(
@@ -3029,6 +3129,46 @@ class Fullmetrix_Fast_Stream_Exporter {
         $this->pause_after_failure($failures);
     }
 
+    private function page_line($data) {
+        if (!is_array($data) || !isset($data['type']) || $data['type'] !== $this->page['type']) {
+            return;
+        }
+        $json = wp_json_encode($data, JSON_UNESCAPED_UNICODE);
+        if (is_string($json)) {
+            $this->page['body'] .= $json . "\n";
+            $this->page['count']++;
+        }
+        if (isset($data['_cursor'])) {
+            $this->page['cursor'] = (int) $data['_cursor'];
+        }
+        if (strlen($this->page['body']) >= $this->page['max_bytes'] || microtime(true) >= $this->page['deadline']) {
+            throw new Fullmetrix_Page_Full();
+        }
+    }
+
+    private function page_resumes($last_id) {
+        return $this->page !== null && (int) $last_id > 0;
+    }
+
+    private function fail_page($reason) {
+        if ($this->page !== null) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- code d'erreur interne renvoyé en JSON à Fullmetrix, jamais affiché.
+            throw new Fullmetrix_Page_Failed($reason);
+        }
+    }
+
+    private function fail_page_on_sql_error() {
+        if ($this->wpdb->last_error) {
+            $this->fail_page('sql_error');
+        }
+    }
+
+    private function rethrow_in_page($error) {
+        if ($this->page !== null) {
+            throw $error;
+        }
+    }
+
     protected function pause_after_failure($failures) {
         sleep(2 * (int) $failures);
     }
@@ -3038,6 +3178,10 @@ class Fullmetrix_Fast_Stream_Exporter {
     }
 
     private function send_line($data) {
+        if ($this->page !== null) {
+            $this->page_line($data);
+            return;
+        }
         // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- NDJSON streaming endpoint, not HTML
         echo wp_json_encode($data, JSON_UNESCAPED_UNICODE) . "\n";
         if (ob_get_level()) {
@@ -3049,6 +3193,13 @@ class Fullmetrix_Fast_Stream_Exporter {
     private function maybe_gc() {
         static $counter = 0;
         $counter++;
+
+        if ($this->page !== null) {
+            if (function_exists('gc_collect_cycles')) {
+                gc_collect_cycles();
+            }
+            return;
+        }
 
         if ($counter % 3 === 0 && function_exists('gc_collect_cycles')) {
             gc_collect_cycles();
@@ -3784,4 +3935,10 @@ class Fullmetrix_Fast_Stream_Exporter {
 }
 
 class Fullmetrix_Stream_Aborted extends RuntimeException {
+}
+
+class Fullmetrix_Page_Full extends Fullmetrix_Stream_Aborted {
+}
+
+class Fullmetrix_Page_Failed extends Fullmetrix_Stream_Aborted {
 }

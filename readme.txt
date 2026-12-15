@@ -2,9 +2,9 @@
 Contributors: fullmetrix
 Tags: woocommerce, woocommerce analytics, woocommerce reports, ecommerce analytics, customer segmentation
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.13.3
+Stable tag: 1.14.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -140,6 +140,13 @@ The measurement script sets first-party cookies on your store domain: `_kvo_v` (
 
 == Changelog ==
 
+= 1.14.0 =
+* Added: stores whose firewall or CDN blocks calls from Fullmetrix now send their data themselves. When Fullmetrix asks for it, a background task (Action Scheduler) calls Fullmetrix, receives what to export, and sends it back in signed pages of at most a few megabytes, 10 seconds of work at a time
+* Added: right after the store is connected or the plugin is updated, this task checks every minute for 15 minutes, then follows the pace asked by Fullmetrix
+* Added: when WordPress tasks do not run, the visitor cookie request (`/?kvo_k=1`) can start one 12 second run at most every 20 seconds, only after the answer has been delivered to the browser and only on servers that can close the connection first (PHP-FPM or LiteSpeed). The plugin settings page does the same every 20 seconds while it stays open
+* Changed: these runs use a guest user, the store language and the store address, so the exported prices and links are the same as in a direct export
+* Changed: deactivating or disconnecting the plugin removes these tasks and their state
+
 = 1.13.3 =
 * Fixed: when the database fails while refunds are exported, the batch is retried instead of sending refunds without their refunded items
 
@@ -274,7 +281,9 @@ The measurement script sets first-party cookies on your store domain: `_kvo_v` (
 
 == External services ==
 
-This plugin connects your store to Fullmetrix ([fullmetrix.com](https://fullmetrix.com)), the service that hosts your reports. Once a store administrator connects the store, store data (orders, customers, products, coupons, refunds and subscriptions) and anonymous visitor activity from the storefront are sent to Fullmetrix over HTTPS. See the [Fullmetrix Terms of Service](https://fullmetrix.com/terms) and [Privacy Policy](https://fullmetrix.com/privacy).
+This plugin connects your store to Fullmetrix ([fullmetrix.com](https://fullmetrix.com)), the service that hosts your reports. Once a store administrator connects the store, store data (orders, customers, products, coupons, refunds and subscriptions) and anonymous visitor activity from the storefront are sent to Fullmetrix over HTTPS.
+
+When Fullmetrix cannot reach the store, for example behind a firewall or a CDN challenge, the store calls Fullmetrix itself: it sends signed requests to `https://fullmetrix.com/api/plugin/collect/claim` to ask what to export, and the exported orders, refunds, customers, products, categories, coupons, subscriptions and store counts to `https://fullmetrix.com/api/plugin/collect/push`. These calls also carry the plugin, WooCommerce and PHP versions and the store address. They run from Action Scheduler, from the plugin settings page while it is open, or after the visitor cookie request has been answered, and only while the store is connected. See the [Fullmetrix Terms of Service](https://fullmetrix.com/terms) and [Privacy Policy](https://fullmetrix.com/privacy).
 
 == Upgrade Notice ==
 

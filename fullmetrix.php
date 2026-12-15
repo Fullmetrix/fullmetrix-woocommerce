@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Fullmetrix Reporting, Analytics & Marketing for WooCommerce
  * Description: Connect your WooCommerce store to Fullmetrix to sync your orders, customers, and products.
- * Version: 1.13.3
+ * Version: 1.14.0
  * Author: Fullmetrix
  * Author URI: https://fullmetrix.com
  * License: GPL v2 or later
@@ -12,15 +12,16 @@
  * Requires at least: 6.2
  * Requires PHP: 7.4
  * WC requires at least: 5.0
- * WC tested up to: 10.9
+ * WC tested up to: 11.3
  */
 
 defined('ABSPATH') || exit;
 
+require_once plugin_dir_path(__FILE__) . 'includes/class-fullmetrix-collect.php';
 require_once plugin_dir_path(__FILE__) . 'includes/class-fullmetrix-keeper.php';
 Fullmetrix_Keeper::intercept();
 
-define('FULLMETRIX_VERSION', '1.13.3');
+define('FULLMETRIX_VERSION', '1.14.0');
 define('FULLMETRIX_CART_PARAM', 'fm_cart_id');
 define('FULLMETRIX_CART_MAX_ITEMS', 25);
 define('FULLMETRIX_CART_RESOLVE_TIMEOUT', 1.5);
@@ -88,6 +89,12 @@ if (!class_exists('Fullmetrix_Connector')) {
             Fullmetrix_Local_Tracker::init();
             Fullmetrix_Order_Context::init();
 
+            add_action(Fullmetrix_Collect::HOOK, array('Fullmetrix_Collect', 'on_action'));
+            add_action(Fullmetrix_Local_Tracker::ACTION_HOOK, array('Fullmetrix_Collect', 'on_tick'), 20);
+            add_action('action_scheduler_before_process_queue', array('Fullmetrix_Collect', 'kick'));
+            add_action('admin_init', array('Fullmetrix_Collect', 'kick'));
+            add_action('wp_ajax_' . Fullmetrix_Collect::AJAX, array('Fullmetrix_Collect', 'ajax'));
+
             if (self::is_configured() && !is_admin()) {
                 add_action('wp_enqueue_scripts', array($this, 'inject_tracker'), 5);
                 add_action('wp_loaded', array($this, 'maybe_rebuild_cart'), 15);
@@ -114,6 +121,25 @@ if (!class_exists('Fullmetrix_Connector')) {
                 FULLMETRIX_VERSION
             );
 
+            if (!self::is_configured()) {
+                return;
+            }
+            wp_enqueue_script(
+                'fullmetrix-collect',
+                plugins_url('assets/collect.js', __FILE__),
+                array(),
+                FULLMETRIX_VERSION,
+                true
+            );
+            wp_add_inline_script(
+                'fullmetrix-collect',
+                'window.fullmetrixCollect = ' . wp_json_encode(array(
+                    'url' => admin_url('admin-ajax.php'),
+                    'action' => Fullmetrix_Collect::AJAX,
+                    'nonce' => wp_create_nonce(Fullmetrix_Collect::AJAX),
+                )) . ';',
+                'before'
+            );
         }
 
         public function on_activation() {
@@ -138,6 +164,7 @@ if (!class_exists('Fullmetrix_Connector')) {
             Fullmetrix_Webhook_Sender::unschedule_all();
             Fullmetrix_Local_Tracker::unschedule_consent();
             Fullmetrix_Local_Tracker::unschedule_all();
+            Fullmetrix_Collect::reset();
         }
 
         private function maybe_upgrade() {
@@ -151,6 +178,7 @@ if (!class_exists('Fullmetrix_Connector')) {
             Fullmetrix_Http::install();
             Fullmetrix_Webhook_Sender::install();
             Fullmetrix_Local_Tracker::install();
+            Fullmetrix_Collect::request_burst();
             update_option(FULLMETRIX_UPGRADE_PENDING_OPTION, FULLMETRIX_VERSION, true);
         }
 

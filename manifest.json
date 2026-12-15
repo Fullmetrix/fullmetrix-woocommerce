@@ -1,5 +1,5 @@
 {
-  "version": "1.13.3",
+  "version": "1.14.0",
   "minimumRequired": "1.0.0",
-  "changelog": "Les remboursements envoyés à Fullmetrix portent leurs articles remboursés (produit, quantité, montant et taxe) et le port remboursé avec sa taxe, lus en une requête groupée par lot. Si la base de données répond mal pendant l'export, le lot est rejoué au lieu de partir sans ses articles."
+  "changelog": "Les boutiques dont le pare-feu ou le CDN bloque les appels de Fullmetrix envoient elles-mêmes leurs données : une tâche de fond réclame ce qu'il faut exporter et le renvoie en pages signées, 10 secondes de travail à la fois. Après la connexion ou une mise à jour, elle vérifie chaque minute pendant 15 minutes. La requête du cookie visiteur et la page de réglages du module peuvent aussi lancer un passage, toujours après la réponse au navigateur."
 }
