@@ -5,7 +5,6 @@ defined('ABSPATH') || exit;
 
 class Fullmetrix_Fast_Stream_Exporter {
 
-    const TAX_LOCATION_PRIORITY = -1000;
     const MAX_QUERY_FAILURES = 3;
 
     private $wpdb;
@@ -3632,57 +3631,48 @@ class Fullmetrix_Fast_Stream_Exporter {
 
     private function get_display_price_values($product_id, $price, $regular_price, $sale_price) {
         $product = function_exists('wc_get_product') ? wc_get_product($product_id) : null;
-        $includes_tax = function_exists('wc_tax_enabled')
-            && wc_tax_enabled()
-            && get_option('woocommerce_tax_display_shop', 'excl') === 'incl';
+        $tax_enabled = function_exists('wc_tax_enabled') && wc_tax_enabled();
+        $includes_tax = $tax_enabled && get_option('woocommerce_tax_display_shop', 'excl') === 'incl';
+        $prices_include_tax = function_exists('wc_prices_include_tax') && wc_prices_include_tax();
+        $rates = $tax_enabled && $includes_tax !== $prices_include_tax ? self::shop_tax_rates($product) : array();
+        $round_at_subtotal = get_option('woocommerce_tax_round_at_subtotal') === 'yes';
+        $decimals = function_exists('wc_get_price_decimals') ? wc_get_price_decimals() : 2;
 
-        $format = function($value) use ($product) {
+        $format = function($value) use ($rates, $includes_tax, $round_at_subtotal, $decimals) {
             if ($value === null || $value === '') {
                 return null;
             }
-            $amount = (float) $value;
-            if ($product && function_exists('wc_get_price_to_display')) {
-                $amount = (float) wc_get_price_to_display($product, array('qty' => 1, 'price' => $amount));
+            $amount = max(0.0, (float) $value);
+            if (!empty($rates)) {
+                $taxes = WC_Tax::calc_tax($amount, $rates, !$includes_tax);
+                if ($includes_tax) {
+                    $total = $round_at_subtotal || !function_exists('wc_round_tax_total')
+                        ? array_sum($taxes)
+                        : array_sum(array_map('wc_round_tax_total', $taxes));
+                    $amount = round($amount + $total, $decimals);
+                } else {
+                    $amount = $amount - array_sum($taxes);
+                }
             }
             return function_exists('wc_format_decimal')
-                ? wc_format_decimal($amount, wc_get_price_decimals())
-                : (string) round($amount, 2);
+                ? wc_format_decimal($amount, $decimals)
+                : (string) round($amount, $decimals);
         };
 
-        $pinned = !has_filter('woocommerce_get_tax_location', array(__CLASS__, 'shop_tax_location'));
-        if ($pinned) {
-            add_filter('woocommerce_get_tax_location', array(__CLASS__, 'shop_tax_location'), self::TAX_LOCATION_PRIORITY, 3);
-        }
-
-        try {
-            return array(
-                'price' => $format($price),
-                'regular_price' => $format($regular_price),
-                'sale_price' => $format($sale_price),
-                'includes_tax' => $includes_tax,
-            );
-        } finally {
-            if ($pinned) {
-                remove_filter('woocommerce_get_tax_location', array(__CLASS__, 'shop_tax_location'), self::TAX_LOCATION_PRIORITY);
-            }
-        }
+        return array(
+            'price' => $format($price),
+            'regular_price' => $format($regular_price),
+            'sale_price' => $format($sale_price),
+            'includes_tax' => $includes_tax,
+        );
     }
 
-    public static function shop_tax_location($location, $tax_class = '', $customer = null) {
-        $uses_base = (function_exists('wc_prices_include_tax') && wc_prices_include_tax())
-            || get_option('woocommerce_default_customer_address') === 'base'
-            || get_option('woocommerce_tax_based_on') === 'base';
-
-        if (!$uses_base || !function_exists('WC') || !WC()->countries) {
+    private static function shop_tax_rates($product) {
+        if (!$product || !class_exists('WC_Tax') || !method_exists($product, 'is_taxable') || !$product->is_taxable()) {
             return array();
         }
-
-        return array(
-            WC()->countries->get_base_country(),
-            WC()->countries->get_base_state(),
-            WC()->countries->get_base_postcode(),
-            WC()->countries->get_base_city(),
-        );
+        $rates = WC_Tax::get_base_tax_rates($product->get_tax_class('unfiltered'));
+        return is_array($rates) ? $rates : array();
     }
 
     private function format_single_category($term_id) {

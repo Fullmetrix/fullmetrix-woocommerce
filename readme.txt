@@ -4,7 +4,7 @@ Tags: woocommerce, woocommerce analytics, woocommerce reports, ecommerce analyti
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.14.0
+Stable tag: 1.14.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -139,6 +139,9 @@ The measurement script sets first-party cookies on your store domain: `_kvo_v` (
 10. Ask your store data questions in Claude or ChatGPT
 
 == Changelog ==
+
+= 1.14.1 =
+* Fixed: exported product prices always use the tax rates of the store address. Before, a store that geolocates its customers could send prices with the tax of the country Fullmetrix calls from (Finland)
 
 = 1.14.0 =
 * Added: stores whose firewall or CDN blocks calls from Fullmetrix now send their data themselves. When Fullmetrix asks for it, a background task (Action Scheduler) calls Fullmetrix, receives what to export, and sends it back in signed pages of at most a few megabytes, 10 seconds of work at a time
